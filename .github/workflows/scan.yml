@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12"
 
       - name: התקנת ספריות
-        run: pip install requests
+        run: pip install requests beautifulsoup4
 
       - name: הפעלת הסריקה
         run: python main.py
