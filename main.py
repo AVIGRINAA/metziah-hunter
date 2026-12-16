@@ -1,35 +1,36 @@
 
 import os
-import requests
 import time
+import requests
 from datetime import date
 from urllib.parse import urlparse, parse_qs, unquote
 from bs4 import BeautifulSoup
 
-BASEROW_URL = "https://api.baserow.io"
-TOKEN = os.getenv("BASEROW_TOKEN")
-PRODUCTS_TABLE_ID = os.getenv("PRODUCTS_TABLE_ID")
-RESULTS_TABLE_ID = os.getenv("RESULTS_TABLE_ID")
+API = "https://api.baserow.io"
+TOKEN = os.environ["BASEROW_TOKEN"]
+PRODUCTS_ID = os.environ["PRODUCTS_TABLE_ID"]
+RESULTS_ID = os.environ["RESULTS_TABLE_ID"]
 
-session = requests.Session()
-session.headers.update({
+headers = {
     "Authorization": f"Token {TOKEN}",
-    "User-Agent": "Mozilla/5.0"
-})
+    "Content-Type": "application/json"
+}
 
 
 def get_rows(table_id):
-    url = f"{BASEROW_URL}/api/database/rows/table/{table_id}/"
+    url = f"{API}/api/database/rows/table/{table_id}/"
     rows = []
 
     while url:
-        response = session.get(
+        response = requests.get(
             url,
-            params={"user_field_names": "true", "size": 200}
+            headers=headers,
+            params={"user_field_names": "true", "size": 200},
+            timeout=30
         )
         response.raise_for_status()
         data = response.json()
-        rows.extend(data.get("results", []))
+        rows.extend(data["results"])
         url = data.get("next")
 
     return rows
@@ -47,18 +48,16 @@ def clean_url(url):
 
 
 def search_web(query):
-    url = "https://html.duckduckgo.com/html/"
-
     response = requests.get(
-        url,
-        params={"q": query, "kl": "il-he"},
+        "https://html.duckduckgo.com/html/",
+        params={"q": query},
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=30
     )
     response.raise_for_status()
 
     soup = BeautifulSoup(response.text, "html.parser")
-    results = []
+    found = []
 
     for item in soup.select(".result"):
         title_element = item.select_one(".result__a")
@@ -70,40 +69,39 @@ def search_web(query):
         title = title_element.get_text(" ", strip=True)
         link = clean_url(title_element.get("href", ""))
 
-        if not link.startswith(("http://", "https://")):
+        if not link.startswith("http"):
             continue
 
-        snippet = (
-            snippet_element.get_text(" ", strip=True)
-            if snippet_element else ""
-        )
+        snippet = ""
+        if snippet_element:
+            snippet = snippet_element.get_text(" ", strip=True)
 
-        results.append({
+        found.append({
             "title": title,
             "url": link,
             "snippet": snippet
         })
 
-    return results
+    return found
 
 
-def create_result(product, result):
-    url = f"{BASEROW_URL}/api/database/rows/table/{RESULTS_TABLE_ID}/"
-
+def save_result(product_name, result):
     domain = urlparse(result["url"]).netloc.replace("www.", "")
 
     row = {
         "כותרת המודעה": result["title"],
-        "שם המוצר": product.get("שם המוצר", ""),
+        "שם המוצר": product_name,
         "שם האתר": domain,
         "קטע מהטקסט": result["snippet"],
         "קישור ישיר": result["url"],
-        "תאריך גילוי": date.today().isoformat(),
-        "מוצר": [product["id"]]
+        "תאריך גילוי": date.today().isoformat()
     }
 
-    response = session.post(
+    url = f"{API}/api/database/rows/table/{RESULTS_ID}/"
+
+    response = requests.post(
         url,
+        headers=headers,
         params={"user_field_names": "true"},
         json=row,
         timeout=30
@@ -112,60 +110,48 @@ def create_result(product, result):
 
 
 def main():
-    if not TOKEN or not PRODUCTS_TABLE_ID or not RESULTS_TABLE_ID:
-        raise RuntimeError("חסרים פרטי חיבור ל-Baserow")
+    products = get_rows(PRODUCTS_ID)
+    existing = get_rows(RESULTS_ID)
 
-    products = get_rows(PRODUCTS_TABLE_ID)
-    existing_rows = get_rows(RESULTS_TABLE_ID)
-
-    known_urls = {
+    known = {
         clean_url(row.get("קישור ישיר", ""))
-        for row in existing_rows
+        for row in existing
         if row.get("קישור ישיר")
     }
 
-    active_products = [
-        p for p in products
-        if p.get("שם המוצר")
-    ]
-
-    print(f"נמצאו {len(active_products)} מוצרים למעקב")
-    print(f"נמצאו {len(known_urls)} קישורים שכבר נשמרו")
-
     new_count = 0
 
-    for product in active_products:
+    print(f"נמצאו {len(products)} מוצרים")
+
+    for product in products:
         name = str(product.get("שם המוצר", "")).strip()
         extra = str(product.get("מילות חיפוש נוספות", "")).strip()
+
+        if not name:
+            continue
 
         query = f"{name} {extra}".strip()
         print(f"מחפש: {query}")
 
         try:
             results = search_web(query)
-            print(f"נמצאו {len(results)} תוצאות")
 
             for result in results:
                 link = clean_url(result["url"])
 
-                if link in known_urls:
+                if link in known:
                     continue
 
                 result["url"] = link
+                save_result(name, result)
+                known.add(link)
+                new_count += 1
 
-                try:
-                    create_result(product, result)
-                    known_urls.add(link)
-                    new_count += 1
-                    print(f"נשמרה תוצאה חדשה: {result['title']}")
-
-                except Exception as error:
-                    print(f"שגיאה בשמירת תוצאה: {error}")
-
-            time.sleep(3)
-
+            print(f"נמצאו {len(results)} תוצאות")
         except Exception as error:
             print(f"שגיאה בחיפוש {name}: {error}")
+
+        time.sleep(3)
 
     print(f"הסריקה הסתיימה. נשמרו {new_count} תוצאות חדשות.")
 
