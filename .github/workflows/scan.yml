@@ -1,0 +1,30 @@
+
+name: סריקת מוצרים אוטומטית
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: הורדת הקוד
+        uses: actions/checkout@v4
+
+      - name: התקנת Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: התקנת ספריות
+        run: pip install requests
+
+      - name: הפעלת הסריקה
+        run: python main.py
+        env:
+          BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
+          PRODUCTS_TABLE_ID: ${{ secrets.PRODUCTS_TABLE_ID }}
+          RESULTS_TABLE_ID: ${{ secrets.RESULTS_TABLE_ID }}
